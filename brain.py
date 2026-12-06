@@ -114,3 +114,65 @@ def get_response(query: str) -> str:
         reply = _ask_gemini(query)
     _remember(query, reply)
     return reply
+
+def _local_messages(query: str) -> list[dict]:
+    return (
+        [{"role": "system", "content": SYSTEM_PROMPT}]
+        + _history
+        + [{"role": "user", "content": query}]
+    )
+
+
+def _gemini_contents(query: str) -> list:
+    contents = [
+        types.Content(
+            role="model" if m["role"] == "assistant" else "user",
+            parts=[types.Part(text=m["content"])],
+        )
+        for m in _history
+    ]
+    contents.append(types.Content(role="user", parts=[types.Part(text=query)]))
+    return contents
+
+
+def _stream_local(query: str):
+    """Yield text pieces from Ollama as they are generated."""
+    for part in ollama.chat(
+        model=LOCAL_MODEL, messages=_local_messages(query), stream=True
+    ):
+        text = part.message.content
+        if text:
+            yield text
+
+
+def _stream_gemini(query: str):
+    """Yield text pieces from Gemini as they are generated."""
+    client = _get_gemini_client()
+    for chunk in client.models.generate_content_stream(
+        model=GEMINI_MODEL,
+        contents=_gemini_contents(query),
+        config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
+    ):
+        if chunk.text:
+            yield chunk.text
+
+
+def stream_response(query: str):
+    """Yield the reply piece by piece, then save the full exchange to memory."""
+    parts: list[str] = []
+    if _is_simple(query):
+        try:
+            for piece in _stream_local(query):
+                parts.append(piece)
+                yield piece
+        except Exception:
+            if parts:  # text already sent, so switching models would garble it
+                raise
+            for piece in _stream_gemini(query):
+                parts.append(piece)
+                yield piece
+    else:
+        for piece in _stream_gemini(query):
+            parts.append(piece)
+            yield piece
+    _remember(query, "".join(parts))

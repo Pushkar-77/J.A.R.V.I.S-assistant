@@ -1,8 +1,9 @@
 import logging
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-
-from brain import get_response, reset_history
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from starlette.concurrency import iterate_in_threadpool
+from brain import get_response, reset_history, stream_response
 
 app = FastAPI(title="JARVIS")
 
@@ -41,3 +42,25 @@ def reset():
     """Clear the conversation memory."""
     reset_history()
     return {"status": "memory cleared"}
+
+
+@app.websocket("/ws/chat")
+async def ws_chat(websocket: WebSocket):
+    """Stream replies token by token over one persistent connection."""
+    await websocket.accept()
+    try:
+        while True:
+            message = (await websocket.receive_text()).strip()
+            if not message:
+                continue
+            try:
+                async for piece in iterate_in_threadpool(stream_response(message)):
+                    await websocket.send_json({"type": "token", "text": piece})
+                await websocket.send_json({"type": "done"})
+            except Exception:
+                logging.exception("Streaming failed")
+                await websocket.send_json(
+                    {"type": "error", "detail": "Model request failed"}
+                )
+    except WebSocketDisconnect:
+        pass
