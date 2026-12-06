@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>J.A.R.V.I.S.</title>
+    <style>
+        :root {
+            --cyan: #4fd8ff;
+            --dim: #7aa3b5;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            color: #d6f3ff;
+            background: radial-gradient(circle at 50% 25%, #0b1824, #05080d 70%);
+            font-family: ui-monospace, Consolas, monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 24px 16px;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 14px;
+            letter-spacing: .5em;
+            color: var(--cyan);
+            font-weight: 400;
+        }
+
+        #status {
+            margin: 6px 0 0;
+            font-size: 12px;
+            color: var(--dim);
+        }
+
+        .orb {
+            position: relative;
+            width: 170px;
+            height: 170px;
+            margin: 22px 0;
+            flex: none;
+        }
+
+        .ring {
+            position: absolute;
+            border-radius: 50%;
+            border: 2px solid var(--cyan);
+            opacity: .55;
+        }
+
+        .r1 {
+            inset: 0;
+        }
+
+        .r2 {
+            inset: 18px;
+            border-style: dashed;
+            animation: spin 16s linear infinite;
+        }
+
+        .r3 {
+            inset: 38px;
+            border-width: 4px;
+            border-color: var(--cyan) transparent var(--cyan) transparent;
+            animation: spin 7s linear infinite reverse;
+        }
+
+        .core {
+            position: absolute;
+            inset: 62px;
+            border-radius: 50%;
+            background: radial-gradient(circle, #fff, var(--cyan) 55%, transparent 75%);
+            box-shadow: 0 0 40px var(--cyan);
+            animation: pulse 3.2s ease-in-out infinite;
+        }
+
+        body.thinking .r3 {
+            animation-duration: 1.2s;
+        }
+
+        body.thinking .core {
+            animation-duration: .9s;
+        }
+
+        body.speaking .core {
+            animation-duration: .45s;
+        }
+
+        body.speaking .r1 {
+            opacity: 1;
+        }
+
+        @keyframes spin {
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        @keyframes pulse {
+
+            0%,
+            100% {
+                transform: scale(.85);
+                opacity: .7;
+            }
+
+            50% {
+                transform: scale(1.1);
+                opacity: 1;
+            }
+        }
+
+        #log {
+            width: 100%;
+            max-width: 720px;
+            flex: 1;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            padding: 4px;
+        }
+
+        .msg {
+            padding: 10px 14px;
+            border-radius: 10px;
+            line-height: 1.5;
+            max-width: 85%;
+            white-space: pre-wrap;
+            font-size: 15px;
+        }
+
+        .you {
+            align-self: flex-end;
+            background: #12303f;
+            border: 1px solid #1d5068;
+        }
+
+        .jarvis {
+            align-self: flex-start;
+            background: #0a1520;
+            border: 1px solid #16384a;
+        }
+
+        form {
+            width: 100%;
+            max-width: 720px;
+            display: flex;
+            gap: 8px;
+            margin-top: 14px;
+        }
+
+        input {
+            flex: 1;
+            padding: 12px 14px;
+            border-radius: 10px;
+            border: 1px solid #1d5068;
+            background: #08121b;
+            color: inherit;
+            font: inherit;
+        }
+
+        input:focus {
+            outline: none;
+            border-color: var(--cyan);
+        }
+
+        button {
+            padding: 0 18px;
+            border-radius: 10px;
+            border: 1px solid var(--cyan);
+            background: transparent;
+            color: var(--cyan);
+            font: inherit;
+            cursor: pointer;
+        }
+
+        button:disabled {
+            opacity: .4;
+            cursor: default;
+        }
+    </style>
+</head>
+
+<body>
+    <h1>J.A.R.V.I.S.</h1>
+    <p id="status">connecting...</p>
+
+    <div class="orb">
+        <div class="ring r1"></div>
+        <div class="ring r2"></div>
+        <div class="ring r3"></div>
+        <div class="core"></div>
+    </div>
+
+    <div id="log"></div>
+
+    <form id="form">
+        <input id="input" autocomplete="off" placeholder="Speak to me, sir..." autofocus>
+        <button id="send">Send</button>
+    </form>
+
+    <script>
+        const log = document.getElementById("log");
+        const form = document.getElementById("form");
+        const input = document.getElementById("input");
+        const send = document.getElementById("send");
+        const status = document.getElementById("status");
+
+        let ws = null;
+        let current = null;   // the Jarvis bubble currently being filled
+        let busy = false;
+
+        function setBusy(value) {
+            busy = value;
+            send.disabled = value;
+        }
+
+        function addMessage(text, who) {
+            const el = document.createElement("div");
+            el.className = "msg " + who;
+            el.textContent = text;          // textContent, never innerHTML
+            log.appendChild(el);
+            log.scrollTop = log.scrollHeight;
+            return el;
+        }
+
+        function connect() {
+            const scheme = location.protocol === "https:" ? "wss" : "ws";
+            ws = new WebSocket(`${scheme}://${location.host}/ws/chat`);
+
+            ws.onopen = () => { status.textContent = "online"; };
+
+            ws.onclose = () => {
+                status.textContent = "reconnecting...";
+                document.body.className = "";
+                setBusy(false);
+                setTimeout(connect, 1500);
+            };
+
+            ws.onmessage = (event) => {
+                const msg = JSON.parse(event.data);
+                if (msg.type === "token") {
+                    document.body.className = "speaking";
+                    current.textContent += msg.text;
+                    log.scrollTop = log.scrollHeight;
+                } else {
+                    if (msg.type === "error") current.textContent = msg.detail;
+                    document.body.className = "";
+                    setBusy(false);
+                    input.focus();
+                }
+            };
+        }
+
+        form.addEventListener("submit", (event) => {
+            event.preventDefault();
+            const text = input.value.trim();
+            if (!text || busy || !ws || ws.readyState !== WebSocket.OPEN) return;
+            addMessage(text, "you");
+            current = addMessage("", "jarvis");
+            document.body.className = "thinking";
+            setBusy(true);
+            ws.send(text);
+            input.value = "";
+        });
+
+        connect();
+    </script>
+</body>
+
+</html>

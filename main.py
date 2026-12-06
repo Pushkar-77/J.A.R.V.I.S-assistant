@@ -1,11 +1,16 @@
 import logging
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from starlette.concurrency import iterate_in_threadpool
+
 from brain import get_response, reset_history, stream_response
 
 app = FastAPI(title="JARVIS")
+
+STATIC_DIR = Path(__file__).parent / "static"
 
 
 class ChatRequest(BaseModel):
@@ -14,6 +19,12 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     response: str
+
+
+@app.get("/")
+def index():
+    """Serve the JARVIS web interface."""
+    return FileResponse(STATIC_DIR / "index.html")
 
 
 @app.get("/health")
