@@ -2,7 +2,7 @@ import logging
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from brain import get_response
+from brain import get_response, reset_history
 
 app = FastAPI(title="JARVIS")
 
@@ -34,3 +34,10 @@ def chat(request: ChatRequest):
         logging.exception("Model request failed")
         raise HTTPException(status_code=502, detail="Model request failed")
     return ChatResponse(response=reply)
+
+
+@app.post("/reset")
+def reset():
+    """Clear the conversation memory."""
+    reset_history()
+    return {"status": "memory cleared"}

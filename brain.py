@@ -3,11 +3,12 @@ import os
 import ollama
 from dotenv import load_dotenv
 from google import genai
+from google.genai import types
 
 load_dotenv()
 
 LOCAL_MODEL = os.getenv("LOCAL_MODEL") or "qwen2.5:3b"
-GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-2.5-flash"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"
 
 MAX_LOCAL_WORDS = 12
 COMPLEX_KEYWORDS = (
@@ -19,6 +20,18 @@ COMPLEX_KEYWORDS = (
     "summarize",
     "write code",
 )
+
+SYSTEM_PROMPT = (
+    "You are J.A.R.V.I.S., a personal AI assistant. "
+    "Address the user as 'sir'. Be dry, witty, loyal and concise: "
+    "one to three sentences unless asked for detail. "
+    "Respond to what the user says like a person would, not like a search engine. "
+    "Never claim to have done something you cannot do, such as opening apps "
+    "or sending messages. If you cannot do it, say so briefly."
+)
+
+MAX_HISTORY = 10  # messages kept (5 user + 5 assistant)
+_history: list[dict] = []
 
 _gemini_client = None
 
@@ -44,11 +57,13 @@ def _is_simple(query: str) -> bool:
 
 
 def _ask_local(query: str) -> str:
-    """Send the query to the local Ollama model."""
-    response = ollama.chat(
-        model=LOCAL_MODEL,
-        messages=[{"role": "user", "content": query}],
+    """Send the persona, recent history and the new query to Ollama."""
+    messages = (
+        [{"role": "system", "content": SYSTEM_PROMPT}]
+        + _history
+        + [{"role": "user", "content": query}]
     )
+    response = ollama.chat(model=LOCAL_MODEL, messages=messages)
     content = response.message.content
     if not content:
         raise ValueError("Empty response from local model")
@@ -56,22 +71,46 @@ def _ask_local(query: str) -> str:
 
 
 def _ask_gemini(query: str) -> str:
-    """Send the query to the cloud Gemini model."""
+    """Send the persona, recent history and the new query to Gemini."""
     client = _get_gemini_client()
+    contents = [
+        types.Content(
+            role="model" if m["role"] == "assistant" else "user",
+            parts=[types.Part(text=m["content"])],
+        )
+        for m in _history
+    ]
+    contents.append(types.Content(role="user", parts=[types.Part(text=query)]))
     response = client.models.generate_content(
         model=GEMINI_MODEL,
-        contents=query,
+        contents=contents,
+        config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
     )
     if not response.text:
         raise ValueError("Empty response from Gemini")
     return response.text.strip()
 
 
+def _remember(query: str, reply: str) -> None:
+    """Store the exchange and keep only the most recent messages."""
+    _history.append({"role": "user", "content": query})
+    _history.append({"role": "assistant", "content": reply})
+    del _history[:-MAX_HISTORY]
+
+
+def reset_history() -> None:
+    """Forget the conversation."""
+    _history.clear()
+
+
 def get_response(query: str) -> str:
     """Route simple queries to Ollama with Gemini fallback, and others to Gemini."""
     if _is_simple(query):
         try:
-            return _ask_local(query)
+            reply = _ask_local(query)
         except Exception:
-            return _ask_gemini(query)
-    return _ask_gemini(query)
+            reply = _ask_gemini(query)
+    else:
+        reply = _ask_gemini(query)
+    _remember(query, reply)
+    return reply
