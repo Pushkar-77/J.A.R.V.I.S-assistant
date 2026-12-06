@@ -1,3 +1,4 @@
+import logging
 import os
 
 import ollama
@@ -32,11 +33,13 @@ SYSTEM_PROMPT = (
     "Never claim to have done something you cannot do, such as opening apps "
     "or sending messages. If you cannot do it, say so briefly. "
     "Use the live status below for any question about the time, date, battery "
-    "or memory. Never invent readings that are not listed there."
+    "or memory. Never invent readings that are not listed there. "
+    "If you do not know something, say so plainly instead of guessing, "
+    "and never invent facts about real people."
 )
 
 
-MAX_HISTORY = 10  # messages kept (5 user + 5 assistant)
+MAX_HISTORY = 20  # messages kept (10 user + 10 assistant)
 _history = memory.history   # loaded from disk, saved after every exchange
 
 _gemini_client = None
@@ -53,13 +56,27 @@ def _get_gemini_client():
     return _gemini_client
 
 
+QUESTION_STARTS = (
+    "who", "what", "when", "where", "which", "why", "how",
+    "tell me about", "do you know", "can you tell", "is there", "are there",
+)
+
+
 def _is_simple(query: str) -> bool:
-    """Return True for short, straightforward queries suited for the local model."""
+    """True for small talk a 3B local model can handle. Knowledge questions
+    need a bigger model, so they never count as simple."""
     words = query.strip().split()
-    if len(words) > MAX_LOCAL_WORDS:
+    if not words or len(words) > MAX_LOCAL_WORDS:
         return False
-    lowered = query.lower()
-    return not any(keyword in lowered for keyword in COMPLEX_KEYWORDS)
+    lowered = query.lower().strip()
+    if any(keyword in lowered for keyword in COMPLEX_KEYWORDS):
+        return False
+    return not lowered.startswith(QUESTION_STARTS)
+
+
+def _tiers(query: str) -> tuple:
+    """Order to try the models. Each tier is the other's fallback."""
+    return ("local", "gemini") if _is_simple(query) else ("gemini", "local")
 
 
 def _ask_local(query: str) -> str:
@@ -123,20 +140,24 @@ def reset_history() -> None:
 
 
 def get_response(query: str) -> str:
-    """Route simple queries to Ollama with Gemini fallback, and others to Gemini."""
+    """Try each tier in order; the second is the fallback."""
     tool_reply = memory.command(query) or try_tool(query)
     if tool_reply is not None:
         _remember(query, tool_reply)
         return tool_reply
-    if _is_simple(query):
+
+    last_error = None
+    for tier in _tiers(query):
+        ask = _ask_local if tier == "local" else _ask_gemini
         try:
-            reply = _ask_local(query)
-        except Exception:
-            reply = _ask_gemini(query)
-    else:
-        reply = _ask_gemini(query)
-    _remember(query, reply)
-    return reply
+            reply = ask(query)
+        except Exception as exc:
+            logging.warning("%s tier failed: %s", tier, exc)
+            last_error = exc
+            continue
+        _remember(query, reply)
+        return reply
+    raise last_error
 
 def _local_messages(query: str) -> list[dict]:
     return (
@@ -160,6 +181,7 @@ def _gemini_contents(query: str) -> list:
 
 def _stream_local(query: str):
     """Yield text pieces from Ollama as they are generated."""
+    print("-> local model")
     for part in ollama.chat(
         model=LOCAL_MODEL, messages=_local_messages(query), stream=True
     ):
@@ -170,6 +192,7 @@ def _stream_local(query: str):
 
 def _stream_gemini(query: str):
     """Yield text pieces from Gemini as they are generated."""
+    print("-> gemini")
     client = _get_gemini_client()
     for chunk in client.models.generate_content_stream(
         model=GEMINI_MODEL,
@@ -187,20 +210,24 @@ def stream_response(query: str):
         yield tool_reply
         _remember(query, tool_reply)
         return
+
     parts: list[str] = []
-    if _is_simple(query):
+    for tier in _tiers(query):
+        stream = _stream_local if tier == "local" else _stream_gemini
         try:
-            for piece in _stream_local(query):
+            for piece in stream(query):
                 parts.append(piece)
                 yield piece
-        except Exception:
-            if parts:  # text already sent, so switching models would garble it
+        except Exception as exc:
+            if parts:          # text already sent, so switching would garble it
                 raise
-            for piece in _stream_gemini(query):
-                parts.append(piece)
-                yield piece
-    else:
-        for piece in _stream_gemini(query):
-            parts.append(piece)
-            yield piece
+            logging.warning("%s tier failed: %s", tier, exc)
+            continue
+        if parts:
+            break              # got an answer, no fallback needed
+
+    if not parts:
+        apology = "My apologies, sir. I could not come up with an answer just now."
+        parts.append(apology)
+        yield apology
     _remember(query, "".join(parts))
