@@ -241,10 +241,12 @@
             if (!voiceOn) speechSynthesis.cancel();
         });
 
-        function speakText(text) {
-            if (!voiceOn || !text) return;
-            speechSynthesis.cancel();
-            const utterance = new SpeechSynthesisUtterance(text);
+        let spokenUpTo = 0;   // how many characters of the reply have been spoken
+
+        function speakChunk(text) {
+            const clean = text.trim();
+            if (!voiceOn || !clean) return;
+            const utterance = new SpeechSynthesisUtterance(clean);
             const voices = speechSynthesis.getVoices();
             utterance.voice =
                 voices.find((v) => v.lang === "en-GB") ||
@@ -253,8 +255,30 @@
             utterance.rate = 1.0;
             utterance.pitch = 0.85;
             utterance.onstart = () => { document.body.className = "speaking"; };
-            utterance.onend = () => { document.body.className = ""; };
-            speechSynthesis.speak(utterance);
+            utterance.onend = () => {
+                if (!speechSynthesis.pending) document.body.className = "";
+            };
+            speechSynthesis.speak(utterance);   // queued: plays after the previous one
+        }
+
+        function speakReady(final) {
+            const pending = current.textContent.slice(spokenUpTo);
+            if (final) {
+                speakChunk(pending);
+                spokenUpTo += pending.length;
+                return;
+            }
+            // find the end of the last complete sentence in the unspoken text
+            const boundary = /[.!?]+["')\]]*\s|\n/g;
+            let cut = -1;
+            let match;
+            while ((match = boundary.exec(pending)) !== null) {
+                cut = match.index + match[0].length;
+            }
+            if (cut > 0) {
+                speakChunk(pending.slice(0, cut));
+                spokenUpTo += cut;
+            }
         }
         function connect() {
             const scheme = location.protocol === "https:" ? "wss" : "ws";
@@ -274,13 +298,14 @@
                 if (msg.type === "token") {
                     document.body.className = "speaking";
                     current.textContent += msg.text;
+                    speakReady(false);
                     log.scrollTop = log.scrollHeight;
                 } else {
                     if (msg.type === "error") current.textContent = msg.detail;
                     document.body.className = "";
                     setBusy(false);
                     input.focus();
-                    if (msg.type === "done") speakText(current.textContent);
+                    if (msg.type === "done") speakReady(true);
                 }
             };
         }
@@ -290,6 +315,7 @@
             const text = input.value.trim();
             if (!text || busy || !ws || ws.readyState !== WebSocket.OPEN) return;
             speechSynthesis.cancel();
+            spokenUpTo = 0;
             addMessage(text, "you");
             current = addMessage("", "jarvis");
             document.body.className = "thinking";
