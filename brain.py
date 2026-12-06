@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
+import memory
 from tools import live_context, try_tool
 
 load_dotenv()
@@ -35,11 +36,8 @@ SYSTEM_PROMPT = (
 )
 
 
-def _system_prompt() -> str:
-    return SYSTEM_PROMPT + "\n\nLive status:\n" + live_context()
-
 MAX_HISTORY = 10  # messages kept (5 user + 5 assistant)
-_history: list[dict] = []
+_history = memory.history   # loaded from disk, saved after every exchange
 
 _gemini_client = None
 
@@ -99,21 +97,34 @@ def _ask_gemini(query: str) -> str:
     return response.text.strip()
 
 
+def _system_prompt() -> str:
+    prompt = SYSTEM_PROMPT + "\n\nLive status:\n" + live_context()
+    if memory.facts:
+        prompt += (
+            "\n\nThe user asked you to remember these, in their own words "
+            "(so 'my' means the user):\n"
+            + "\n".join(f"- {fact}" for fact in memory.facts)
+        )
+    return prompt
+
+
 def _remember(query: str, reply: str) -> None:
-    """Store the exchange and keep only the most recent messages."""
+    """Store the exchange, keep only the most recent messages, save to disk."""
     _history.append({"role": "user", "content": query})
     _history.append({"role": "assistant", "content": reply})
     del _history[:-MAX_HISTORY]
+    memory.persist()
 
 
 def reset_history() -> None:
-    """Forget the conversation."""
+    """Forget the conversation (remembered facts are kept)."""
     _history.clear()
+    memory.persist()
 
 
 def get_response(query: str) -> str:
     """Route simple queries to Ollama with Gemini fallback, and others to Gemini."""
-    tool_reply = try_tool(query)
+    tool_reply = memory.command(query) or try_tool(query)
     if tool_reply is not None:
         _remember(query, tool_reply)
         return tool_reply
@@ -171,7 +182,7 @@ def _stream_gemini(query: str):
 
 def stream_response(query: str):
     """Yield the reply piece by piece, then save the full exchange to memory."""
-    tool_reply = try_tool(query)
+    tool_reply = memory.command(query) or try_tool(query)
     if tool_reply is not None:
         yield tool_reply
         _remember(query, tool_reply)
