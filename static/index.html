@@ -207,6 +207,7 @@
         <input id="input" autocomplete="off" placeholder="Speak to me, sir..." autofocus>
         <button id="send">Send</button>
         <button type="button" id="voice">Voice: on</button>
+        <button type="button" id="mic">Mic</button>
     </form>
 
     <script>
@@ -322,6 +323,47 @@
             setBusy(true);
             ws.send(text);
             input.value = "";
+        });
+
+        const micBtn = document.getElementById("mic");
+        let recorder = null;
+        let chunks = [];
+
+        micBtn.addEventListener("click", async () => {
+            if (recorder && recorder.state === "recording") {
+                recorder.stop();
+                return;
+            }
+            try {
+                speechSynthesis.cancel();
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                chunks = [];
+                recorder = new MediaRecorder(stream);
+                recorder.ondataavailable = (e) => chunks.push(e.data);
+                recorder.onstop = async () => {
+                    stream.getTracks().forEach((track) => track.stop());
+                    micBtn.textContent = "Mic";
+                    document.body.className = "thinking";
+                    try {
+                        const blob = new Blob(chunks, { type: recorder.mimeType });
+                        const res = await fetch("/transcribe", { method: "POST", body: blob });
+                        const data = await res.json();
+                        if (data.text) {
+                            input.value = data.text;
+                            form.requestSubmit();
+                        } else {
+                            status.textContent = "didn't catch that";
+                        }
+                    } catch (err) {
+                        status.textContent = "transcription failed";
+                    }
+                    if (!busy) document.body.className = "";
+                };
+                recorder.start();
+                micBtn.textContent = "Stop";
+            } catch (err) {
+                status.textContent = "microphone blocked";
+            }
         });
 
         connect();

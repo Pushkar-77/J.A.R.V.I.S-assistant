@@ -4,3 +4,5 @@ ollama
 python-dotenv
 google-genai
 websockets
+faster-whisper
+av<19

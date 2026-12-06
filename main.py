@@ -1,12 +1,13 @@
 import logging
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from starlette.concurrency import iterate_in_threadpool
+from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
 from brain import get_response, reset_history, stream_response
+from stt import transcribe_audio
 
 app = FastAPI(title="JARVIS")
 
@@ -75,3 +76,17 @@ async def ws_chat(websocket: WebSocket):
                 )
     except WebSocketDisconnect:
         pass
+
+
+@app.post("/transcribe")
+async def transcribe(request: Request):
+    """Convert recorded speech to text with the local Whisper model."""
+    audio = await request.body()
+    if not audio:
+        raise HTTPException(status_code=400, detail="No audio received")
+    try:
+        text = await run_in_threadpool(transcribe_audio, audio)
+    except Exception:
+        logging.exception("Transcription failed")
+        raise HTTPException(status_code=500, detail="Transcription failed")
+    return {"text": text}
