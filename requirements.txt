@@ -6,3 +6,4 @@ google-genai
 websockets
 faster-whisper
 av<19
+psutil

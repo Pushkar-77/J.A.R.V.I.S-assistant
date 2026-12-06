@@ -5,6 +5,8 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
+from tools import live_context, try_tool
+
 load_dotenv()
 
 LOCAL_MODEL = os.getenv("LOCAL_MODEL") or "qwen2.5:3b"
@@ -27,8 +29,14 @@ SYSTEM_PROMPT = (
     "one to three sentences unless asked for detail. "
     "Respond to what the user says like a person would, not like a search engine. "
     "Never claim to have done something you cannot do, such as opening apps "
-    "or sending messages. If you cannot do it, say so briefly."
+    "or sending messages. If you cannot do it, say so briefly. "
+    "Use the live status below for any question about the time, date, battery "
+    "or memory. Never invent readings that are not listed there."
 )
+
+
+def _system_prompt() -> str:
+    return SYSTEM_PROMPT + "\n\nLive status:\n" + live_context()
 
 MAX_HISTORY = 10  # messages kept (5 user + 5 assistant)
 _history: list[dict] = []
@@ -59,7 +67,7 @@ def _is_simple(query: str) -> bool:
 def _ask_local(query: str) -> str:
     """Send the persona, recent history and the new query to Ollama."""
     messages = (
-        [{"role": "system", "content": SYSTEM_PROMPT}]
+        [{"role": "system", "content": _system_prompt()}]
         + _history
         + [{"role": "user", "content": query}]
     )
@@ -84,7 +92,7 @@ def _ask_gemini(query: str) -> str:
     response = client.models.generate_content(
         model=GEMINI_MODEL,
         contents=contents,
-        config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
+        config=types.GenerateContentConfig(system_instruction=_system_prompt()),
     )
     if not response.text:
         raise ValueError("Empty response from Gemini")
@@ -105,6 +113,10 @@ def reset_history() -> None:
 
 def get_response(query: str) -> str:
     """Route simple queries to Ollama with Gemini fallback, and others to Gemini."""
+    tool_reply = try_tool(query)
+    if tool_reply is not None:
+        _remember(query, tool_reply)
+        return tool_reply
     if _is_simple(query):
         try:
             reply = _ask_local(query)
@@ -117,7 +129,7 @@ def get_response(query: str) -> str:
 
 def _local_messages(query: str) -> list[dict]:
     return (
-        [{"role": "system", "content": SYSTEM_PROMPT}]
+        [{"role": "system", "content": _system_prompt()}]
         + _history
         + [{"role": "user", "content": query}]
     )
@@ -151,7 +163,7 @@ def _stream_gemini(query: str):
     for chunk in client.models.generate_content_stream(
         model=GEMINI_MODEL,
         contents=_gemini_contents(query),
-        config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
+        config=types.GenerateContentConfig(system_instruction=_system_prompt()),
     ):
         if chunk.text:
             yield chunk.text
@@ -159,6 +171,11 @@ def _stream_gemini(query: str):
 
 def stream_response(query: str):
     """Yield the reply piece by piece, then save the full exchange to memory."""
+    tool_reply = try_tool(query)
+    if tool_reply is not None:
+        yield tool_reply
+        _remember(query, tool_reply)
+        return
     parts: list[str] = []
     if _is_simple(query):
         try:
