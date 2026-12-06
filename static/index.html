@@ -45,8 +45,25 @@
             position: relative;
             width: 170px;
             height: 170px;
-            margin: 22px 0;
+            margin: 70px 0;
             flex: none;
+        }
+
+        #wave {
+            position: absolute;
+            left: -85px;
+            top: -85px;
+            width: 340px;
+            height: 340px;
+            pointer-events: none;
+        }
+
+        .ring { display: none; }          /* the canvas draws the rings now */
+
+        body.listening .core {
+            background: radial-gradient(circle, #fff, #ffc457 55%, transparent 75%);
+            box-shadow: 0 0 50px #ffc457;
+            animation-duration: 1.2s;
         }
 
         .ring {
@@ -187,10 +204,27 @@
             opacity: .4;
             cursor: default;
         }
+
+        #boot {
+            position: fixed;
+            inset: 0;
+            z-index: 10;
+            background: #05080d;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #boot button {
+            padding: 16px 28px;
+            font-size: 15px;
+            letter-spacing: .3em;
+        }
     </style>
 </head>
 
 <body>
+    <div id="boot"><button id="bootBtn">INITIALIZE J.A.R.V.I.S.</button></div>
     <h1>J.A.R.V.I.S.</h1>
     <p id="status">connecting...</p>
 
@@ -199,6 +233,7 @@
         <div class="ring r2"></div>
         <div class="ring r3"></div>
         <div class="core"></div>
+        <canvas id="wave" width="680" height="680"></canvas>
     </div>
 
     <div id="log"></div>
@@ -337,11 +372,20 @@
             try {
                 speechSynthesis.cancel();
                 const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                audioCtx = new AudioContext();
+                analyser = audioCtx.createAnalyser();
+                analyser.fftSize = 256;
+                analyser.smoothingTimeConstant = 0.6;
+                freqData = new Uint8Array(analyser.frequencyBinCount);
+                audioCtx.createMediaStreamSource(stream).connect(analyser);
                 chunks = [];
                 recorder = new MediaRecorder(stream);
                 recorder.ondataavailable = (e) => chunks.push(e.data);
                 recorder.onstop = async () => {
                     stream.getTracks().forEach((track) => track.stop());
+                    analyser = null;
+                    if (audioCtx) audioCtx.close();
+                    status.textContent = "transcribing...";
                     micBtn.textContent = "Mic";
                     document.body.className = "thinking";
                     try {
@@ -361,9 +405,140 @@
                 };
                 recorder.start();
                 micBtn.textContent = "Stop";
+                document.body.className = "listening";
+                status.textContent = "listening...";
             } catch (err) {
                 status.textContent = "microphone blocked";
             }
+        });
+
+        // ---- HUD ring display ----
+        const canvas = document.getElementById("wave");
+        const g = canvas.getContext("2d");
+        g.setTransform(2, 0, 0, 2, 0, 0);       // canvas is 680px drawn at 340px (sharp)
+        const C = 170;                          // canvas centre
+        const POINTS = 120;
+        const levels = new Array(POINTS).fill(0);
+        let audioCtx = null, analyser = null, freqData = null;
+        let rot = 0, energy = 0, lastT = 0;
+
+        function arcs(radius, count, span, offset, width, alpha) {
+            const step = (Math.PI * 2) / count;
+            g.lineWidth = width;
+            g.globalAlpha = alpha;
+            for (let i = 0; i < count; i++) {
+                const start = offset + i * step;
+                g.beginPath();
+                g.arc(C, C, radius, start, start + step * span);
+                g.stroke();
+            }
+            g.globalAlpha = 1;
+        }
+
+        function ticks(radius, count, offset) {
+            g.lineWidth = 1.5;
+            for (let i = 0; i < count; i++) {
+                const a = offset + (i / count) * Math.PI * 2;
+                const major = i % 5 === 0;
+                const len = major ? 9 : 4;
+                g.globalAlpha = major ? 0.9 : 0.45;
+                g.beginPath();
+                g.moveTo(C + Math.cos(a) * radius, C + Math.sin(a) * radius);
+                g.lineTo(C + Math.cos(a) * (radius + len), C + Math.sin(a) * (radius + len));
+                g.stroke();
+            }
+            g.globalAlpha = 1;
+        }
+
+        function drawHud(t) {
+            const dt = Math.min(0.05, (t - lastT) / 1000 || 0);
+            lastT = t;
+            const state = document.body.className;
+            const listening = !!analyser;
+            const speed = state === "thinking" ? 3.5 : state === "speaking" ? 1.8 : listening ? 1.4 : 0.6;
+            rot += dt * speed;
+
+            // energy (0 to 1): real from the mic, synthetic while Jarvis speaks
+            let target = 0;
+            if (listening) {
+                analyser.getByteFrequencyData(freqData);
+                let sum = 0;
+                for (let i = 1; i <= 24; i++) sum += freqData[i];
+                target = Math.min(1, (sum / 24 / 255) * 2);
+            } else if (state === "speaking") {
+                target = 0.35 + 0.3 * Math.abs(Math.sin(t / 130) * Math.sin(t / 370));
+            }
+            energy += (target - energy) * 0.2;
+
+            const color = listening ? "255,196,87" : "79,216,255";   // gold when listening
+            g.clearRect(0, 0, 340, 340);
+            g.strokeStyle = `rgb(${color})`;
+            g.shadowColor = `rgb(${color})`;
+            g.shadowBlur = 8;
+
+            // thin fixed rings
+            g.lineWidth = 1;
+            g.globalAlpha = 0.5;
+            g.beginPath(); g.arc(C, C, 60, 0, Math.PI * 2); g.stroke();
+            g.beginPath(); g.arc(C, C, 104, 0, Math.PI * 2); g.stroke();
+            g.globalAlpha = 1;
+
+            arcs(70, 3, 0.7, rot * 1.2, 3, 0.9);          // inner segments, clockwise
+            ticks(80, 60, -rot * 0.5);                     // tick ring, counter-clockwise
+            arcs(94, 4, 0.55, -rot * 0.8 + 1, 4, 0.8);     // outer segments, counter-clockwise
+
+            // voice ring: a glowing closed waveform around everything
+            g.lineWidth = 2.5;
+            g.shadowBlur = 14;
+            g.beginPath();
+            for (let i = 0; i <= POINTS; i++) {
+                const idx = i % POINTS;
+                let v;
+                if (listening) {
+                    const k = idx < POINTS / 2 ? idx : POINTS - 1 - idx;   // mirror left and right
+                    v = Math.min(1, (freqData[Math.floor(k * 0.4) + 1] / 255) * 1.6);
+                } else {
+                    v = energy * (0.5 + 0.5 * Math.sin(idx * 0.45 + t / 140));
+                }
+                levels[idx] += (v - levels[idx]) * 0.3;                  // smoothing
+                const r = 120 + levels[idx] * 28;
+                const a = (idx / POINTS) * Math.PI * 2 - Math.PI / 2;
+                const x = C + Math.cos(a) * r;
+                const y = C + Math.sin(a) * r;
+                if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+            }
+            g.closePath();
+            g.stroke();
+            g.shadowBlur = 0;
+
+            requestAnimationFrame(drawHud);
+        }
+        requestAnimationFrame(drawHud);
+
+        // ---- proactive behaviour ----
+        function announce(text) {          // show as a Jarvis message and speak it
+            current = addMessage(text, "jarvis");
+            spokenUpTo = 0;
+            speakReady(true);
+        }
+
+        async function pollAlerts() {
+            if (busy) return;                // never interrupt a reply in progress
+            try {
+                const res = await fetch("/alerts");
+                const data = await res.json();
+                data.alerts.forEach(announce);
+            } catch (err) { /* server restarting, try again next time */ }
+        }
+
+        document.getElementById("bootBtn").addEventListener("click", async () => {
+            document.getElementById("boot").style.display = "none";
+            try {
+                const res = await fetch("/greeting");
+                const data = await res.json();
+                announce(data.text);
+            } catch (err) { /* ignore */ }
+            setInterval(pollAlerts, 30000);
         });
 
         connect();

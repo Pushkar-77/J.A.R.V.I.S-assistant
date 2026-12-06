@@ -8,6 +8,7 @@ from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
 from brain import get_response, reset_history, stream_response
 from stt import transcribe_audio
+from tools import check_alerts, greeting
 
 app = FastAPI(title="JARVIS")
 
@@ -90,3 +91,13 @@ async def transcribe(request: Request):
         logging.exception("Transcription failed")
         raise HTTPException(status_code=500, detail="Transcription failed")
     return {"text": text}
+
+
+@app.get("/greeting")
+def get_greeting():
+    return {"text": greeting()}
+
+
+@app.get("/alerts")
+def get_alerts():
+    return {"alerts": check_alerts()}

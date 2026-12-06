@@ -102,3 +102,35 @@ def try_tool(query: str) -> str | None:
     ):
         return _system()
     return None
+
+
+_battery_warned = False
+
+
+def greeting() -> str:
+    """Time-of-day greeting with a status line."""
+    hour = datetime.datetime.now().hour
+    part = "morning" if hour < 12 else "afternoon" if hour < 18 else "evening"
+    text = f"Good {part}, sir. All systems are online."
+    battery = psutil.sensors_battery()
+    if battery is not None:
+        text += f" Battery is at {round(battery.percent)} percent."
+    return text
+
+
+def check_alerts() -> list[str]:
+    """Return new alerts. Each low-battery episode warns only once."""
+    global _battery_warned
+    alerts = []
+    battery = psutil.sensors_battery()
+    if battery is not None:
+        low = battery.percent <= 20 and not battery.power_plugged
+        if low and not _battery_warned:
+            alerts.append(
+                f"Battery is down to {round(battery.percent)} percent, sir. "
+                "I suggest plugging in."
+            )
+            _battery_warned = True
+        elif not low:
+            _battery_warned = False
+    return alerts
