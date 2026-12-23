@@ -8,3 +8,4 @@ faster-whisper
 av<19
 psutil
 small.en
+tavily-python
