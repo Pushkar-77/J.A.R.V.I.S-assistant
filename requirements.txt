@@ -7,3 +7,4 @@ websockets
 faster-whisper
 av<19
 psutil
+small.en

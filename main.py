@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
-from brain import get_response, reset_history, stream_response
+from brain import get_response, is_offline, reset_history, set_offline, stream_response
 from stt import transcribe_audio
 from tools import check_alerts, greeting
 
@@ -21,6 +21,10 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     response: str
+
+
+class ModeRequest(BaseModel):
+    offline: bool
 
 
 @app.get("/")
@@ -101,3 +105,14 @@ def get_greeting():
 @app.get("/alerts")
 def get_alerts():
     return {"alerts": check_alerts()}
+
+
+@app.get("/mode")
+def get_mode():
+    return {"offline": is_offline()}
+
+
+@app.post("/mode")
+def set_mode(request: ModeRequest):
+    set_offline(request.offline)
+    return {"offline": is_offline()}

@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 
 import ollama
 from dotenv import load_dotenv
@@ -38,9 +39,26 @@ SYSTEM_PROMPT = (
     "and never invent facts about real people."
 )
 
+LOCAL_NOTE = (
+    "\n\nYou are running on a small offline model. For facts about people, "
+    "dates, history or numbers, answer only if you are certain. Otherwise say "
+    "briefly that you cannot verify it offline, sir."
+)
+
 
 MAX_HISTORY = 20  # messages kept (10 user + 10 assistant)
 _history = memory.history   # loaded from disk, saved after every exchange
+
+_offline = False   # when True, Gemini is never called (not saved across restarts)
+
+
+def set_offline(value: bool) -> None:
+    global _offline
+    _offline = value
+
+
+def is_offline() -> bool:
+    return _offline
 
 _gemini_client = None
 
@@ -75,18 +93,20 @@ def _is_simple(query: str) -> bool:
 
 
 def _tiers(query: str) -> tuple:
-    """Order to try the models. Each tier is the other's fallback."""
+    """Order to try the models. Offline mode allows only the local one."""
+    if _offline:
+        return ("local",)
     return ("local", "gemini") if _is_simple(query) else ("gemini", "local")
 
 
 def _ask_local(query: str) -> str:
     """Send the persona, recent history and the new query to Ollama."""
     messages = (
-        [{"role": "system", "content": _system_prompt()}]
+        [{"role": "system", "content": _system_prompt() + LOCAL_NOTE}]
         + _history
         + [{"role": "user", "content": query}]
     )
-    response = ollama.chat(model=LOCAL_MODEL, messages=messages)
+    response = ollama.chat(model=LOCAL_MODEL, messages=messages, options={"temperature": 0.2})
     content = response.message.content
     if not content:
         raise ValueError("Empty response from local model")
@@ -139,9 +159,26 @@ def reset_history() -> None:
     memory.persist()
 
 
+def _mode_command(query: str) -> str | None:
+    """Voice commands: 'go offline' / 'go online'."""
+    text = query.lower().strip().rstrip("?.!")
+    if re.match(r"^(?:please\s+)?(?:go|switch|enter)\s+(?:to\s+)?offline(?:\s+mode)?$", text):
+        set_offline(True)
+        return "Offline mode, sir. Nothing leaves this machine."
+    if re.match(r"^(?:please\s+)?(?:go|switch|come|get)\s+(?:back\s+)?(?:to\s+)?online(?:\s+mode)?$", text):
+        set_offline(False)
+        return "Back online, sir."
+    return None
+
+
+def _command(query: str) -> str | None:
+    """Everything Python can answer without a model."""
+    return _mode_command(query) or memory.command(query) or try_tool(query)
+
+
 def get_response(query: str) -> str:
     """Try each tier in order; the second is the fallback."""
-    tool_reply = memory.command(query) or try_tool(query)
+    tool_reply = _command(query)
     if tool_reply is not None:
         _remember(query, tool_reply)
         return tool_reply
@@ -161,7 +198,7 @@ def get_response(query: str) -> str:
 
 def _local_messages(query: str) -> list[dict]:
     return (
-        [{"role": "system", "content": _system_prompt()}]
+        [{"role": "system", "content": _system_prompt() + LOCAL_NOTE}]
         + _history
         + [{"role": "user", "content": query}]
     )
@@ -183,7 +220,8 @@ def _stream_local(query: str):
     """Yield text pieces from Ollama as they are generated."""
     print("-> local model")
     for part in ollama.chat(
-        model=LOCAL_MODEL, messages=_local_messages(query), stream=True
+        model=LOCAL_MODEL, messages=_local_messages(query), stream=True,
+        options={"temperature": 0.2},
     ):
         text = part.message.content
         if text:
@@ -205,7 +243,7 @@ def _stream_gemini(query: str):
 
 def stream_response(query: str):
     """Yield the reply piece by piece, then save the full exchange to memory."""
-    tool_reply = memory.command(query) or try_tool(query)
+    tool_reply = _command(query)
     if tool_reply is not None:
         yield tool_reply
         _remember(query, tool_reply)

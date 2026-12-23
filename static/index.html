@@ -243,6 +243,7 @@
         <button id="send">Send</button>
         <button type="button" id="voice">Voice: on</button>
         <button type="button" id="mic">Mic</button>
+        <button type="button" id="mode">Mode: auto</button>
     </form>
 
     <script>
@@ -342,6 +343,7 @@
                     setBusy(false);
                     input.focus();
                     if (msg.type === "done") speakReady(true);
+                    if (msg.type === "done") syncMode();
                 }
             };
         }
@@ -540,6 +542,31 @@
             } catch (err) { /* ignore */ }
             setInterval(pollAlerts, 30000);
         });
+
+        // ---- offline switch ----
+        const modeBtn = document.getElementById("mode");
+
+        async function syncMode() {
+            try {
+                const res = await fetch("/mode");
+                const data = await res.json();
+                modeBtn.textContent = "Mode: " + (data.offline ? "offline" : "auto");
+            } catch (err) { /* ignore */ }
+        }
+
+        modeBtn.addEventListener("click", async () => {
+            try {
+                const current = await (await fetch("/mode")).json();
+                await fetch("/mode", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ offline: !current.offline }),
+                });
+            } catch (err) { /* ignore */ }
+            syncMode();
+        });
+
+        syncMode();
 
         connect();
     </script>
