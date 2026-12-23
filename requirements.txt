@@ -9,3 +9,7 @@ av<19
 psutil
 small.en
 tavily-python
+openwakeword
+onnxruntime
+sounddevice
+numpy

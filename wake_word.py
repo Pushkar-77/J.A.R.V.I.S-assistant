@@ -1,0 +1,214 @@
+import io
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+import wave
+import winsound
+from collections import deque
+
+import numpy as np
+import sounddevice as sd
+from openwakeword.model import Model
+
+import notifier
+
+SAMPLE_RATE = 16000
+CHUNK_SIZE = 1280  # ~80 ms per frame at 16 kHz (openWakeWord input window)
+WAKE_MODEL = "hey_jarvis"
+THRESHOLD = 0.40  # lower toward 0.30 if missed; raise toward 0.55 for false triggers
+NEAR_MISS_LOG = 0.25
+COOLDOWN_SEC = 2.0
+SERVER_URL = "http://127.0.0.1:8000"
+
+PLAY_CHIME = False
+CALIBRATION_CHUNKS = 12  # ~1 second of ambient noise at startup
+MIN_START_RMS = 400.0
+MIN_STOP_RMS = 200.0
+NOISE_MULT_START = 3.0
+NOISE_MULT_STOP = 2.0
+
+SILENCE_SEC = 1.2
+MAX_RECORD_SEC = 10.0
+WAIT_FOR_SPEECH_SEC = 5.0
+
+_WAKE_PREFIX = re.compile(r"^(?:hey[\s,]+)?jarvis(?:[\s,.:!?-]+|$)", re.I)
+
+
+def _rms(samples: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
+
+
+def _chime() -> None:
+    try:
+        winsound.Beep(880, 90)
+    except RuntimeError:
+        pass
+
+
+def _flush(stream: sd.InputStream) -> None:
+    while stream.read_available >= CHUNK_SIZE:
+        stream.read(CHUNK_SIZE)
+
+
+def _calibrate(stream: sd.InputStream) -> tuple[float, float, float]:
+    levels = []
+    for _ in range(CALIBRATION_CHUNKS):
+        indata, _ = stream.read(CHUNK_SIZE)
+        levels.append(_rms(indata[:, 0]))
+    noise_rms = float(np.median(levels))
+    start_rms = max(noise_rms * NOISE_MULT_START, MIN_START_RMS)
+    stop_rms = max(noise_rms * NOISE_MULT_STOP, MIN_STOP_RMS)
+    return noise_rms, start_rms, stop_rms
+
+
+def _frames_to_wav(frames: list[bytes]) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)  # int16
+        wf.setframerate(SAMPLE_RATE)
+        wf.writeframes(b"".join(frames))
+    return buf.getvalue()
+
+
+def _record_command(
+    stream: sd.InputStream,
+    start_rms: float,
+    stop_rms: float,
+) -> tuple[bytes | None, float]:
+    if PLAY_CHIME:
+        _chime()
+        time.sleep(0.08)
+        _flush(stream)
+
+    pre_roll: deque[bytes] = deque(maxlen=5)  # ~400 ms so the first consonant isn't clipped
+    frames: list[bytes] = []
+    heard_speech = False
+    peak_rms = 0.0
+    started_at = time.monotonic()
+    speech_started_at = started_at
+    last_voice_at = started_at
+
+    while True:
+        indata, _ = stream.read(CHUNK_SIZE)
+        samples = indata[:, 0]
+        raw = samples.tobytes()
+        level = _rms(samples)
+        if level > peak_rms:
+            peak_rms = level
+        now = time.monotonic()
+
+        if not heard_speech:
+            if level >= start_rms:
+                heard_speech = True
+                speech_started_at = now
+                frames.extend(pre_roll)
+                frames.append(raw)
+                last_voice_at = now
+            else:
+                pre_roll.append(raw)
+                if now - started_at >= WAIT_FOR_SPEECH_SEC:
+                    return None, peak_rms
+        else:
+            frames.append(raw)
+            if level >= stop_rms:
+                last_voice_at = now
+            if now - last_voice_at >= SILENCE_SEC or now - speech_started_at >= MAX_RECORD_SEC:
+                break
+
+    wav = _frames_to_wav(frames) if len(frames) >= 4 else None
+    return wav, peak_rms
+
+
+def _send_command(wav_bytes: bytes) -> None:
+    try:
+        transcribe_req = urllib.request.Request(
+            f"{SERVER_URL}/transcribe",
+            data=wav_bytes,
+            headers={"Content-Type": "audio/wav"},
+            method="POST",
+        )
+        with urllib.request.urlopen(transcribe_req, timeout=30) as resp:
+            raw_text = json.loads(resp.read().decode("utf-8")).get("text", "").strip()
+
+        text = _WAKE_PREFIX.sub("", raw_text).strip()
+        if not text:
+            print(f"[wake] no usable speech transcribed (raw={raw_text!r})")
+            return
+        print(f"[wake] heard: {text}")
+
+        chat_req = urllib.request.Request(
+            f"{SERVER_URL}/chat",
+            data=json.dumps({"message": text}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(chat_req, timeout=60) as resp:
+            reply = json.loads(resp.read().decode("utf-8")).get("response", "").strip()
+
+        print(f"[wake] reply: {reply}")
+        if reply:
+            notifier.notify("J.A.R.V.I.S.", reply)
+    except urllib.error.URLError as exc:
+        print(f"[wake] server unreachable: {exc}")
+        notifier.notify("J.A.R.V.I.S.", "I could not reach the local server on port 8000, sir.")
+    except Exception as exc:
+        print(f"[wake] command failed: {exc}")
+
+
+def main() -> None:
+    dev = sd.query_devices(kind="input")
+    print(f"[wake] mic: {dev['name']}")
+    print(f"[wake] loading '{WAKE_MODEL}' (ONNX)...")
+    model = Model(wakeword_models=[WAKE_MODEL], inference_framework="onnx")
+    last_trigger = 0.0
+    last_near_log = 0.0
+
+    try:
+        with sd.InputStream(
+            samplerate=SAMPLE_RATE,
+            channels=1,
+            dtype="int16",
+            blocksize=CHUNK_SIZE,
+        ) as stream:
+            print("[wake] calibrating room noise (stay quiet for ~1s)...")
+            noise_rms, start_rms, stop_rms = _calibrate(stream)
+            print(
+                f"[wake] noise_rms={noise_rms:.0f}  start_rms={start_rms:.0f}  "
+                f"stop_rms={stop_rms:.0f}  threshold={THRESHOLD}"
+            )
+            print("[wake] listening for 'Hey Jarvis' (Ctrl + C to stop)")
+
+            while True:
+                indata, _ = stream.read(CHUNK_SIZE)
+                scores = model.predict(indata[:, 0])
+                score = max(scores.values(), default=0.0)
+                now = time.monotonic()
+
+                if NEAR_MISS_LOG <= score < THRESHOLD and (now - last_near_log) >= 0.8:
+                    print(f"[wake] near miss (score={score:.2f})")
+                    last_near_log = now
+
+                if score >= THRESHOLD and (now - last_trigger) >= COOLDOWN_SEC:
+                    print(f"[wake] detected (score={score:.2f})")
+                    model.reset()
+                    wav_bytes, peak_rms = _record_command(stream, start_rms, stop_rms)
+                    if wav_bytes:
+                        print(f"[wake] recorded (peak_rms={peak_rms:.0f})")
+                        _send_command(wav_bytes)
+                    else:
+                        print(
+                            f"[wake] no command heard "
+                            f"(peak_rms={peak_rms:.0f} below start_rms={start_rms:.0f})"
+                        )
+                    _flush(stream)
+                    model.reset()
+                    last_trigger = time.monotonic()
+    except KeyboardInterrupt:
+        print("\n[wake] stopped")
+
+
+if __name__ == "__main__":
+    main()
