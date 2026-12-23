@@ -1,4 +1,5 @@
 import logging
+import reminders
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -104,8 +105,7 @@ def get_greeting():
 
 @app.get("/alerts")
 def get_alerts():
-    return {"alerts": check_alerts()}
-
+    return {"alerts": check_alerts() + reminders.pop_due()}
 
 @app.get("/mode")
 def get_mode():

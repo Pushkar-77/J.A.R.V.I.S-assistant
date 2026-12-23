@@ -5,4 +5,5 @@ __pycache__/
 last_recording.webm
 *.webm
 memory.json
-
+reminders.json
+reminders.json.tmp

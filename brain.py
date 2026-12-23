@@ -10,6 +10,7 @@ from google.genai import types
 from groq import Groq
 
 import memory
+import reminders
 import search
 from tools import live_context, try_tool
 
@@ -245,7 +246,12 @@ def _command(query: str) -> str | None:
     """Everything Python can answer without a model."""
     if _offline and search.extract_explicit_query(query):
         return "I cannot search the web while in offline mode, sir."
-    return _mode_command(query) or memory.command(query) or try_tool(query)
+    return (
+        _mode_command(query)
+        or reminders.command(query)
+        or memory.command(query)
+        or try_tool(query)
+    )
 
 
 def get_response(query: str) -> str:
