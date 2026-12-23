@@ -1,5 +1,5 @@
 import logging
-import reminders
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -7,11 +7,22 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
+import notifier
 from brain import get_response, is_offline, reset_history, set_offline, stream_response
 from stt import transcribe_audio
 from tools import check_alerts, greeting
 
-app = FastAPI(title="JARVIS")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    notifier.start_watcher()
+    try:
+        yield
+    finally:
+        notifier.stop_watcher()
+
+
+app = FastAPI(title="JARVIS", lifespan=lifespan)
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -105,7 +116,8 @@ def get_greeting():
 
 @app.get("/alerts")
 def get_alerts():
-    return {"alerts": check_alerts() + reminders.pop_due()}
+    return {"alerts": check_alerts() + notifier.drain_alerts()}
+
 
 @app.get("/mode")
 def get_mode():
