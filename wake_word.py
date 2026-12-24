@@ -7,6 +7,7 @@ import urllib.request
 import wave
 import winsound
 from collections import deque
+from pathlib import Path
 
 import numpy as np
 import sounddevice as sd
@@ -17,22 +18,24 @@ import notifier
 SAMPLE_RATE = 16000
 CHUNK_SIZE = 1280  # ~80 ms per frame at 16 kHz (openWakeWord input window)
 WAKE_MODEL = "hey_jarvis"
-THRESHOLD = 0.40  # lower toward 0.30 if missed; raise toward 0.55 for false triggers
+THRESHOLD = 0.50  # lower toward 0.30 if missed; raise toward 0.55 for false triggers
 NEAR_MISS_LOG = 0.25
 COOLDOWN_SEC = 2.0
 SERVER_URL = "http://127.0.0.1:8000"
 
 PLAY_CHIME = False
 CALIBRATION_CHUNKS = 12  # ~1 second of ambient noise at startup
-MIN_START_RMS = 400.0
-MIN_STOP_RMS = 200.0
+MIN_START_RMS = 220.0
+MIN_STOP_RMS = 140.0
 NOISE_MULT_START = 3.0
 NOISE_MULT_STOP = 2.0
+START_CONFIRM_CHUNKS = 2  # ~160 ms sustained sound so single clicks do not trigger recording
 
-SILENCE_SEC = 1.2
+SILENCE_SEC = 1.4
 MAX_RECORD_SEC = 10.0
-WAIT_FOR_SPEECH_SEC = 5.0
+WAIT_FOR_SPEECH_SEC = 6.0
 
+LAST_WAV_PATH = Path(__file__).parent / "logs" / "last_command.wav"
 _WAKE_PREFIX = re.compile(r"^(?:hey[\s,]+)?jarvis(?:[\s,.:!?-]+|$)", re.I)
 
 
@@ -55,7 +58,9 @@ def _flush(stream: sd.InputStream) -> None:
 def _calibrate(stream: sd.InputStream) -> tuple[float, float, float]:
     levels = []
     for _ in range(CALIBRATION_CHUNKS):
-        indata, _ = stream.read(CHUNK_SIZE)
+        indata, overflowed = stream.read(CHUNK_SIZE)
+        if overflowed:
+            print("[wake] WARNING: audio overflow detected")
         levels.append(_rms(indata[:, 0]))
     noise_rms = float(np.median(levels))
     start_rms = max(noise_rms * NOISE_MULT_START, MIN_START_RMS)
@@ -77,22 +82,26 @@ def _record_command(
     stream: sd.InputStream,
     start_rms: float,
     stop_rms: float,
-) -> tuple[bytes | None, float]:
+) -> tuple[bytes | None, float, float]:
     if PLAY_CHIME:
         _chime()
         time.sleep(0.08)
         _flush(stream)
 
     pre_roll: deque[bytes] = deque(maxlen=5)  # ~400 ms so the first consonant isn't clipped
+    pending_start: list[bytes] = []
     frames: list[bytes] = []
     heard_speech = False
+    above_count = 0
     peak_rms = 0.0
     started_at = time.monotonic()
     speech_started_at = started_at
     last_voice_at = started_at
 
     while True:
-        indata, _ = stream.read(CHUNK_SIZE)
+        indata, overflowed = stream.read(CHUNK_SIZE)
+        if overflowed:
+            print("[wake] WARNING: audio overflow detected")
         samples = indata[:, 0]
         raw = samples.tobytes()
         level = _rms(samples)
@@ -102,15 +111,23 @@ def _record_command(
 
         if not heard_speech:
             if level >= start_rms:
-                heard_speech = True
-                speech_started_at = now
-                frames.extend(pre_roll)
-                frames.append(raw)
-                last_voice_at = now
+                above_count += 1
+                pending_start.append(raw)
+                if above_count >= START_CONFIRM_CHUNKS:
+                    heard_speech = True
+                    speech_started_at = now
+                    frames.extend(pre_roll)
+                    frames.extend(pending_start)
+                    pending_start.clear()
+                    last_voice_at = now
             else:
+                above_count = 0
+                if pending_start:
+                    pre_roll.extend(pending_start)
+                    pending_start.clear()
                 pre_roll.append(raw)
                 if now - started_at >= WAIT_FOR_SPEECH_SEC:
-                    return None, peak_rms
+                    return None, peak_rms, 0.0
         else:
             frames.append(raw)
             if level >= stop_rms:
@@ -118,11 +135,18 @@ def _record_command(
             if now - last_voice_at >= SILENCE_SEC or now - speech_started_at >= MAX_RECORD_SEC:
                 break
 
+    duration = (len(frames) * CHUNK_SIZE) / SAMPLE_RATE
     wav = _frames_to_wav(frames) if len(frames) >= 4 else None
-    return wav, peak_rms
+    return wav, peak_rms, duration
 
 
 def _send_command(wav_bytes: bytes) -> None:
+    try:
+        LAST_WAV_PATH.parent.mkdir(parents=True, exist_ok=True)
+        LAST_WAV_PATH.write_bytes(wav_bytes)
+    except OSError:
+        pass
+
     try:
         transcribe_req = urllib.request.Request(
             f"{SERVER_URL}/transcribe",
@@ -182,7 +206,9 @@ def main() -> None:
             print("[wake] listening for 'Hey Jarvis' (Ctrl + C to stop)")
 
             while True:
-                indata, _ = stream.read(CHUNK_SIZE)
+                indata, overflowed = stream.read(CHUNK_SIZE)
+                if overflowed:
+                    print("[wake] WARNING: audio overflow detected")
                 scores = model.predict(indata[:, 0])
                 score = max(scores.values(), default=0.0)
                 now = time.monotonic()
@@ -194,9 +220,9 @@ def main() -> None:
                 if score >= THRESHOLD and (now - last_trigger) >= COOLDOWN_SEC:
                     print(f"[wake] detected (score={score:.2f})")
                     model.reset()
-                    wav_bytes, peak_rms = _record_command(stream, start_rms, stop_rms)
+                    wav_bytes, peak_rms, duration = _record_command(stream, start_rms, stop_rms)
                     if wav_bytes:
-                        print(f"[wake] recorded (peak_rms={peak_rms:.0f})")
+                        print(f"[wake] recorded (dur={duration:.1f}s, peak_rms={peak_rms:.0f})")
                         _send_command(wav_bytes)
                     else:
                         print(
