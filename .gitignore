@@ -8,3 +8,5 @@ memory.json
 reminders.json
 reminders.json.tmp
 logs/
+
+voices/

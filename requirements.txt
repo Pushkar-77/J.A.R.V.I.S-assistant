@@ -13,3 +13,4 @@ openwakeword
 onnxruntime
 sounddevice
 numpy
+piper-tts
