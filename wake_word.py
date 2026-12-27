@@ -36,8 +36,18 @@ SILENCE_SEC = 1.4
 MAX_RECORD_SEC = 10.0
 WAIT_FOR_SPEECH_SEC = 6.0
 
+TRANSCRIBE_TIMEOUT_SEC = 90
+CHAT_TIMEOUT_SEC = 60
+
 LAST_WAV_PATH = Path(__file__).parent / "logs" / "last_command.wav"
 _WAKE_PREFIX = re.compile(r"^(?:hey[\s,]+)?jarvis(?:[\s,.:!?-]+|$)", re.I)
+
+# Phrases Whisper invents when it is given near-silence or room noise.
+_NOISE_PHRASES = re.compile(
+    r"thanks? (?:you )?for (?:watching|listening)|please subscribe|"
+    r"like and subscribe|subtitles by|see you (?:in the )?next (?:video|time)",
+    re.I,
+)
 
 
 def _rms(samples: np.ndarray) -> float:
@@ -148,40 +158,49 @@ def _send_command(wav_bytes: bytes) -> None:
     except OSError:
         pass
 
+    step = "transcribe"
     try:
+        t0 = time.monotonic()
         transcribe_req = urllib.request.Request(
             f"{SERVER_URL}/transcribe",
             data=wav_bytes,
             headers={"Content-Type": "audio/wav"},
             method="POST",
         )
-        with urllib.request.urlopen(transcribe_req, timeout=30) as resp:
+        with urllib.request.urlopen(transcribe_req, timeout=TRANSCRIBE_TIMEOUT_SEC) as resp:
             raw_text = json.loads(resp.read().decode("utf-8")).get("text", "").strip()
+        print(f"[wake] transcribe took {time.monotonic() - t0:.1f}s")
 
         text = _WAKE_PREFIX.sub("", raw_text).strip()
         if not text:
             print(f"[wake] no usable speech transcribed (raw={raw_text!r})")
             return
+        if _NOISE_PHRASES.search(text):
+            print(f"[wake] ignored likely noise transcription: {text!r}")
+            return
         print(f"[wake] heard: {text}")
 
+        step = "chat"
+        t0 = time.monotonic()
         chat_req = urllib.request.Request(
             f"{SERVER_URL}/chat",
             data=json.dumps({"message": text}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(chat_req, timeout=60) as resp:
+        with urllib.request.urlopen(chat_req, timeout=CHAT_TIMEOUT_SEC) as resp:
             reply = json.loads(resp.read().decode("utf-8")).get("response", "").strip()
+        print(f"[wake] chat took {time.monotonic() - t0:.1f}s")
 
         print(f"[wake] reply: {reply}")
         if reply:
             notifier.notify("J.A.R.V.I.S.", reply)
             speech.speak(reply)
     except urllib.error.URLError as exc:
-        print(f"[wake] server unreachable: {exc}")
+        print(f"[wake] server unreachable during {step}: {exc}")
         notifier.notify("J.A.R.V.I.S.", "I could not reach the local server on port 8000, sir.")
     except Exception as exc:
-        print(f"[wake] command failed: {exc}")
+        print(f"[wake] command failed during {step}: {exc}")
 
 
 def main() -> None:

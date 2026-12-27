@@ -2,7 +2,9 @@ import logging
 import threading
 from collections import deque
 
+import time
 import reminders
+import speech
 
 APP_NAME = "J.A.R.V.I.S."
 DASHBOARD_URL = "http://127.0.0.1:8000"
@@ -13,6 +15,12 @@ _watcher_lock = threading.Lock()
 _stop_event = threading.Event()
 _watcher_thread: threading.Thread | None = None
 _toaster = None
+PAGE_ACTIVE_SEC = 15.0           # page counts as open if it polled this recently
+_last_poll = float("-inf")       # when the page last asked for alerts
+
+
+def _page_open() -> bool:
+    return (time.monotonic() - _last_poll) < PAGE_ACTIVE_SEC
 
 
 def _get_toaster():
@@ -45,12 +53,15 @@ def _check_once() -> None:
     due = reminders.pop_due()
     if not due:
         return
-    with _alerts_lock:
-        _pending_alerts.extend(due)
+    page_open = _page_open()
+    if page_open:
+        with _alerts_lock:
+            _pending_alerts.extend(due)   # the page will speak these
     for message in due:
         title = "J.A.R.V.I.S. Timer" if message.startswith("Your timer") else "J.A.R.V.I.S. Reminder"
         notify(title, message)
-
+        if not page_open:
+            speech.speak(message)         # nobody else will say it
 
 def _watch_loop(interval: float) -> None:
     while not _stop_event.is_set():
@@ -89,8 +100,10 @@ def stop_watcher() -> None:
 
 
 def drain_alerts() -> list[str]:
-    """Return and clear alerts caught by the watcher for the chat UI."""
+    """Return and clear alerts for the chat UI, and note that the page is alive."""
+    global _last_poll
     with _alerts_lock:
+        _last_poll = time.monotonic()
         items = list(_pending_alerts)
         _pending_alerts.clear()
         return items

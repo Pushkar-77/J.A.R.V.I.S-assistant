@@ -58,7 +58,11 @@
             pointer-events: none;
         }
 
-        .ring { display: none; }          /* the canvas draws the rings now */
+        .ring {
+            display: none;
+        }
+
+        /* the canvas draws the rings now */
 
         body.listening .core {
             background: radial-gradient(circle, #fff, #ffc457 55%, transparent 75%);
@@ -540,7 +544,7 @@
                 const data = await res.json();
                 announce(data.text);
             } catch (err) { /* ignore */ }
-            setInterval(pollAlerts, 30000);
+            setInterval(pollAlerts, 5000);
         });
 
         // ---- offline switch ----
