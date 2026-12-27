@@ -1,13 +1,19 @@
+import asyncio
+import json
 import logging
+import os
+import secrets
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
 import notifier
+import stt
 from brain import get_response, is_offline, reset_history, set_offline, stream_response
 from stt import transcribe_audio
 from tools import check_alerts, greeting
@@ -16,6 +22,8 @@ from tools import check_alerts, greeting
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     notifier.start_watcher()
+    # load the speech model in the background so the first command isn't slow
+    threading.Thread(target=stt._get_model, daemon=True).start()
     try:
         yield
     finally:
@@ -25,6 +33,35 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="JARVIS", lifespan=lifespan)
 
 STATIC_DIR = Path(__file__).parent / "static"
+
+OPEN_PATHS = {"/", "/health", "/favicon.ico"}
+
+
+def _expected_token() -> str | None:
+    return os.getenv("JARVIS_TOKEN") or None
+
+
+def _token_ok(supplied: str | None) -> bool:
+    expected = _expected_token()
+    if not expected or not supplied:
+        return False
+    return secrets.compare_digest(supplied.encode(), expected.encode())
+
+
+@app.middleware("http")
+async def require_token(request: Request, call_next):
+    """Default-deny: every HTTP route needs the token except OPEN_PATHS."""
+    if request.url.path in OPEN_PATHS:
+        return await call_next(request)
+    if _expected_token() is None:
+        return JSONResponse(
+            {"detail": "JARVIS_TOKEN is not set on the server"}, status_code=503
+        )
+    header = request.headers.get("authorization", "")
+    supplied = header[7:] if header.lower().startswith("bearer ") else None
+    if not _token_ok(supplied):
+        return JSONResponse({"detail": "Invalid or missing token"}, status_code=401)
+    return await call_next(request)
 
 
 class ChatRequest(BaseModel):
@@ -75,8 +112,18 @@ def reset():
 
 @app.websocket("/ws/chat")
 async def ws_chat(websocket: WebSocket):
-    """Stream replies token by token over one persistent connection."""
+    """Stream replies token by token over one persistent connection.
+    The first message must be {"auth": "<token>"}."""
     await websocket.accept()
+    try:
+        first = await asyncio.wait_for(websocket.receive_text(), timeout=5)
+        supplied = json.loads(first).get("auth")
+    except (asyncio.TimeoutError, ValueError, AttributeError, WebSocketDisconnect):
+        await websocket.close(code=4401)
+        return
+    if not _token_ok(supplied):
+        await websocket.close(code=4401)
+        return
     try:
         while True:
             message = (await websocket.receive_text()).strip()

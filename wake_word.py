@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import re
 import time
 import urllib.error
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import sounddevice as sd
+from dotenv import load_dotenv
 from openwakeword.model import Model
 
 import notifier
@@ -23,6 +25,9 @@ THRESHOLD = 0.40  # lower toward 0.30 if missed; raise toward 0.55 for false tri
 NEAR_MISS_LOG = 0.25
 COOLDOWN_SEC = 2.0
 SERVER_URL = "http://127.0.0.1:8000"
+
+load_dotenv(Path(__file__).parent / ".env")
+TOKEN = os.getenv("JARVIS_TOKEN", "")
 
 PLAY_CHIME = False
 CALIBRATION_CHUNKS = 12  # ~1 second of ambient noise at startup
@@ -158,13 +163,14 @@ def _send_command(wav_bytes: bytes) -> None:
     except OSError:
         pass
 
+    auth = {"Authorization": f"Bearer {TOKEN}"}
     step = "transcribe"
     try:
         t0 = time.monotonic()
         transcribe_req = urllib.request.Request(
             f"{SERVER_URL}/transcribe",
             data=wav_bytes,
-            headers={"Content-Type": "audio/wav"},
+            headers={"Content-Type": "audio/wav", **auth},
             method="POST",
         )
         with urllib.request.urlopen(transcribe_req, timeout=TRANSCRIBE_TIMEOUT_SEC) as resp:
@@ -185,7 +191,7 @@ def _send_command(wav_bytes: bytes) -> None:
         chat_req = urllib.request.Request(
             f"{SERVER_URL}/chat",
             data=json.dumps({"message": text}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **auth},
             method="POST",
         )
         with urllib.request.urlopen(chat_req, timeout=CHAT_TIMEOUT_SEC) as resp:
@@ -196,6 +202,11 @@ def _send_command(wav_bytes: bytes) -> None:
         if reply:
             notifier.notify("J.A.R.V.I.S.", reply)
             speech.speak(reply)
+    except urllib.error.HTTPError as exc:
+        # must come before URLError: HTTPError is a kind of URLError
+        print(f"[wake] server rejected {step}: HTTP {exc.code}")
+        if exc.code == 401:
+            notifier.notify("J.A.R.V.I.S.", "The server rejected my access token, sir.")
     except urllib.error.URLError as exc:
         print(f"[wake] server unreachable during {step}: {exc}")
         notifier.notify("J.A.R.V.I.S.", "I could not reach the local server on port 8000, sir.")
@@ -204,6 +215,8 @@ def _send_command(wav_bytes: bytes) -> None:
 
 
 def main() -> None:
+    if not TOKEN:
+        print("[wake] WARNING: JARVIS_TOKEN is not set in .env; the server will reject commands")
     dev = sd.query_devices(kind="input")
     print(f"[wake] mic: {dev['name']}")
     print(f"[wake] loading '{WAKE_MODEL}' (ONNX)...")

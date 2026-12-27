@@ -257,6 +257,48 @@
         const send = document.getElementById("send");
         const status = document.getElementById("status");
 
+        // ---- access token ----
+        let askedForToken = false;   // ask at most once per page load
+        let memToken = "";           // fallback if localStorage is unavailable
+
+        function getToken() {
+            let token = memToken;
+            if (!token) {
+                try { token = localStorage.getItem("jarvisToken") || ""; } catch (e) { }
+            }
+            if (!token && !askedForToken) {
+                askedForToken = true;
+                token = (window.prompt("Enter your J.A.R.V.I.S. access token") || "").trim();
+                if (token) {
+                    try { localStorage.setItem("jarvisToken", token); } catch (e) { }
+                }
+            }
+            memToken = token;
+            return token;
+        }
+
+        function clearToken() {
+            memToken = "";
+            try { localStorage.removeItem("jarvisToken"); } catch (e) { }
+        }
+
+        const rawFetch = window.fetch.bind(window);
+        window.fetch = async (url, options = {}) => {
+            const isApi = typeof url === "string" && url.startsWith("/");
+            if (isApi) {
+                options = {
+                    ...options,
+                    headers: { ...(options.headers || {}), Authorization: "Bearer " + getToken() },
+                };
+            }
+            const res = await rawFetch(url, options);
+            if (isApi && res.status === 401) {
+                clearToken();
+                status.textContent = "access token rejected - reload to enter it again";
+            }
+            return res;
+        };
+
         let ws = null;
         let current = null;   // the Jarvis bubble currently being filled
         let busy = false;
@@ -325,12 +367,20 @@
             const scheme = location.protocol === "https:" ? "wss" : "ws";
             ws = new WebSocket(`${scheme}://${location.host}/ws/chat`);
 
-            ws.onopen = () => { status.textContent = "online"; };
+            ws.onopen = () => {
+                ws.send(JSON.stringify({ auth: getToken() }));   // first message authenticates
+                status.textContent = "online";
+            };
 
-            ws.onclose = () => {
-                status.textContent = "reconnecting...";
+            ws.onclose = (event) => {
                 document.body.className = "";
                 setBusy(false);
+                if (event.code === 4401) {
+                    clearToken();
+                    status.textContent = "access token rejected - reload to enter it again";
+                    return;                  // do not reconnect with a bad token
+                }
+                status.textContent = "reconnecting...";
                 setTimeout(connect, 1500);
             };
 
