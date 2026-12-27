@@ -14,11 +14,12 @@ import sounddevice as sd
 from openwakeword.model import Model
 
 import notifier
+import speech
 
 SAMPLE_RATE = 16000
 CHUNK_SIZE = 1280  # ~80 ms per frame at 16 kHz (openWakeWord input window)
 WAKE_MODEL = "hey_jarvis"
-THRESHOLD = 0.50  # lower toward 0.30 if missed; raise toward 0.55 for false triggers
+THRESHOLD = 0.40  # lower toward 0.30 if missed; raise toward 0.55 for false triggers
 NEAR_MISS_LOG = 0.25
 COOLDOWN_SEC = 2.0
 SERVER_URL = "http://127.0.0.1:8000"
@@ -175,6 +176,7 @@ def _send_command(wav_bytes: bytes) -> None:
         print(f"[wake] reply: {reply}")
         if reply:
             notifier.notify("J.A.R.V.I.S.", reply)
+            speech.speak(reply)
     except urllib.error.URLError as exc:
         print(f"[wake] server unreachable: {exc}")
         notifier.notify("J.A.R.V.I.S.", "I could not reach the local server on port 8000, sir.")
