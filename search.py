@@ -3,6 +3,8 @@ import os
 import re
 from tavily import TavilyClient
 
+log = logging.getLogger("uvicorn.error")
+
 EXPLICIT_SEARCH = re.compile(
     r"^(?:please\s+)?(?:search(?:\s+the\s+web)?\s+for|look\s+up|google)\s+(.+)$",
     re.I,
@@ -49,7 +51,7 @@ def web_search(query: str, max_results: int = 3) -> str:
 
     search_term = extract_explicit_query(query) or query
     try:
-        print(f"-> Tavily search: {search_term}")
+        log.info("-> Tavily search: %s", search_term)
         response = client.search(search_term, max_results=max_results)
         results = response.get("results", [])
     except Exception as exc:

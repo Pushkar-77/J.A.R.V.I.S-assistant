@@ -15,6 +15,7 @@ import search
 from tools import live_context, try_tool
 
 load_dotenv(Path(__file__).parent / ".env")
+log = logging.getLogger("uvicorn.error")
 
 LOCAL_MODEL = os.getenv("LOCAL_MODEL") or "qwen2.5:3b"
 GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"
@@ -282,7 +283,7 @@ def get_response(query: str) -> str:
 
 
 def _stream_local(query: str):
-    print("-> local model")
+    log.info("-> local model")
     for part in ollama.chat(
         model=LOCAL_MODEL,
         messages=_chat_messages(query, _system_prompt() + LOCAL_NOTE),
@@ -295,7 +296,7 @@ def _stream_local(query: str):
 
 
 def _stream_gemini(query: str):
-    print("-> gemini")
+    log.info("-> gemini")
     client = _get_gemini_client()
     for chunk in client.models.generate_content_stream(
         model=GEMINI_MODEL,
@@ -307,7 +308,7 @@ def _stream_gemini(query: str):
 
 
 def _stream_groq(query: str):
-    print("-> groq")
+    log.info("-> groq")
     client = _get_groq_client()
     stream = client.chat.completions.create(
         model=GROQ_MODEL,
